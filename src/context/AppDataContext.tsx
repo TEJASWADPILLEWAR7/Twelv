@@ -21,6 +21,7 @@ import {
   createChallengeRecord,
   createHabitRecord,
   createTaskRecord,
+  createTasksBatchRecord,
   deleteActiveChallengeRecord,
   deleteHabitRecord,
   deleteTaskRecord,
@@ -55,6 +56,14 @@ import {
   getNowIsoLocal,
   getTodayDateString,
 } from "../utils/date";
+import {
+  triggerGoalReachedHaptic,
+  triggerTaskCompleteHaptic,
+} from "../utils/haptics";
+import {
+  requestNotificationPermissionsAsync,
+  syncTaskNotifications,
+} from "../utils/notifications";
 import { computeWeeklySummaries } from "../utils/scoring";
 import {
   consumePendingWidgetTaskToggles,
@@ -80,6 +89,7 @@ interface AppDataContextValue {
   createChallenge: (name: string, startDate: DateString) => Promise<void>;
   resetChallenge: () => Promise<void>;
   addTask: (input: NewTaskInput) => Promise<void>;
+  addTasksBatch: (inputs: NewTaskInput[]) => Promise<void>;
   editTask: (taskId: number, input: UpdateTaskInput) => Promise<void>;
   toggleTask: (taskId: number, nextCompleted: boolean) => Promise<void>;
   removeTask: (taskId: number) => Promise<void>;
@@ -120,6 +130,11 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   const [logs, setLogs] = useState<HabitLog[]>([]);
   const [weeklyQuotes, setWeeklyQuotes] = useState<WeeklyQuote[]>([]);
   const appStateRef = useRef<string>(AppState.currentState ?? "active");
+  const prevWeekGoalRef = useRef<{
+    weekNumber: number;
+    tasksMet: boolean;
+    habitsMet: boolean;
+  } | null>(null);
 
   const applyWidgetTogglesToDb = useCallback(async () => {
     const pendingToggles = await consumePendingWidgetTaskToggles();
@@ -146,6 +161,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       setSchedules([]);
       setLogs([]);
       setWeeklyQuotes([]);
+      void syncTaskNotifications([]);
       return;
     }
 
@@ -160,6 +176,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     setSchedules(habitBundle.schedules);
     setLogs(habitBundle.logs);
     setWeeklyQuotes(loadedQuotes);
+    void syncTaskNotifications(loadedTasks);
   }, [applyWidgetTogglesToDb]);
 
   useEffect(() => {
@@ -236,7 +253,24 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       if (!challenge) {
         return;
       }
+      if (input.scheduledTime) {
+        await requestNotificationPermissionsAsync();
+      }
       await createTaskRecord(challenge.id, input);
+      await loadSnapshot();
+    },
+    [challenge, loadSnapshot],
+  );
+
+  const addTasksBatch = useCallback(
+    async (inputs: NewTaskInput[]) => {
+      if (!challenge || inputs.length === 0) {
+        return;
+      }
+      if (inputs.some((item) => Boolean(item.scheduledTime))) {
+        await requestNotificationPermissionsAsync();
+      }
+      await createTasksBatchRecord(challenge.id, inputs);
       await loadSnapshot();
     },
     [challenge, loadSnapshot],
@@ -244,6 +278,9 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
 
   const editTask = useCallback(
     async (taskId: number, input: UpdateTaskInput) => {
+      if (input.scheduledTime) {
+        await requestNotificationPermissionsAsync();
+      }
       await updateTaskRecord(taskId, input);
       await loadSnapshot();
     },
@@ -252,9 +289,12 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
 
   const toggleTask = useCallback(
     async (taskId: number, nextCompleted: boolean) => {
+      if (nextCompleted) {
+        triggerTaskCompleteHaptic();
+      }
       const nowIso = getNowIsoLocal();
-      setTasks((prev) =>
-        prev.map((item) =>
+      setTasks((prev) => {
+        const updated = prev.map((item) =>
           item.id === taskId
             ? {
                 ...item,
@@ -263,8 +303,10 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
                 updatedAt: nowIso,
               }
             : item,
-        ),
-      );
+        );
+        void syncTaskNotifications(updated);
+        return updated;
+      });
       try {
         await toggleTaskCompletedRecord(taskId, nextCompleted);
       } catch {
@@ -282,42 +324,13 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     [loadSnapshot],
   );
 
-  const unfinishedPastTasks = useMemo(() => {
-    if (!challenge) {
-      return [];
-    }
-    return tasks
-      .filter(
-        (t) =>
-          !t.completed &&
-          t.scheduledDate < todayStr &&
-          t.scheduledDate >= challenge.startDate,
-      )
-      .sort(
-        (a, b) => b.scheduledDate.localeCompare(a.scheduledDate) || b.id - a.id,
-      );
-  }, [challenge, tasks, todayStr]);
+  const unfinishedPastTasks = useMemo(() => [], []);
 
   const rolloverUnfinishedTasks = useCallback(
-    async (taskIds?: number[]): Promise<number> => {
-      if (!challenge) {
-        return 0;
-      }
-      const targetIds =
-        taskIds && taskIds.length > 0
-          ? taskIds
-          : unfinishedPastTasks.map((t) => t.id);
-      if (targetIds.length === 0) {
-        return 0;
-      }
-      const targetDate =
-        todayStr > challenge.endDate ? challenge.endDate : todayStr;
-      const db = await getDatabase();
-      await rolloverTasksToDateRecord(db, targetIds, targetDate);
-      await loadSnapshot();
-      return targetIds.length;
+    async (_taskIds?: number[]): Promise<number> => {
+      return 0;
     },
-    [challenge, unfinishedPastTasks, todayStr, loadSnapshot],
+    [],
   );
 
   const addHabit = useCallback(
@@ -440,6 +453,35 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   }, [challenge, tasks, habits, schedules, logs, todayStr]);
 
   useEffect(() => {
+    if (!isReady || weeklySummaries.length === 0) {
+      return;
+    }
+    const currentWeek =
+      activeWeekNumber !== null
+        ? weeklySummaries[activeWeekNumber - 1] ?? null
+        : weeklySummaries[0] ?? null;
+
+    if (!currentWeek) {
+      return;
+    }
+
+    const prev = prevWeekGoalRef.current;
+    if (prev && prev.weekNumber === currentWeek.weekNumber) {
+      const crossedTasks = !prev.tasksMet && currentWeek.tasks.targetMet;
+      const crossedHabits = !prev.habitsMet && currentWeek.habits.targetMet;
+      if (crossedTasks || crossedHabits) {
+        triggerGoalReachedHaptic();
+      }
+    }
+
+    prevWeekGoalRef.current = {
+      weekNumber: currentWeek.weekNumber,
+      tasksMet: currentWeek.tasks.targetMet,
+      habitsMet: currentWeek.habits.targetMet,
+    };
+  }, [isReady, weeklySummaries, activeWeekNumber]);
+
+  useEffect(() => {
     if (!isReady) {
       return;
     }
@@ -470,6 +512,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       createChallenge,
       resetChallenge,
       addTask,
+      addTasksBatch,
       editTask,
       toggleTask,
       removeTask,
@@ -499,6 +542,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       createChallenge,
       resetChallenge,
       addTask,
+      addTasksBatch,
       editTask,
       toggleTask,
       removeTask,

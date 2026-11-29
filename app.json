@@ -12,7 +12,7 @@
     "android": {
       "predictiveBackGestureEnabled": false,
       "package": "com.twelv.tracker",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./assets/Twelv.png",
         "backgroundColor": "#0B0F17"
@@ -31,7 +31,8 @@
       "expo-sqlite",
       "expo-font",
       "./plugins/withTwelvWidgets",
-      "expo-sharing"
+      "expo-sharing",
+      "expo-notifications"
     ],
     "runtimeVersion": {
       "policy": "appVersion"

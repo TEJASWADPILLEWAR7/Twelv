@@ -197,6 +197,40 @@ export async function createTaskRecord(
   );
 }
 
+export async function createTasksBatchRecord(
+  challengeId: number,
+  inputs: NewTaskInput[],
+): Promise<void> {
+  if (inputs.length === 0) {
+    return;
+  }
+  const db = await getDatabase();
+  const now = getNowIsoLocal();
+
+  await db.withTransactionAsync(async () => {
+    for (const input of inputs) {
+      const trimmedTitle = input.title.trim();
+      const trimmedDescription = input.description?.trim()
+        ? input.description.trim()
+        : null;
+      const trimmedTime = input.scheduledTime?.trim()
+        ? input.scheduledTime.trim()
+        : null;
+
+      await db.runAsync(
+        "INSERT INTO tasks (challenge_id, title, description, scheduled_date, scheduled_time, completed, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?);",
+        challengeId,
+        trimmedTitle,
+        trimmedDescription,
+        input.scheduledDate,
+        trimmedTime,
+        now,
+        now,
+      );
+    }
+  });
+}
+
 export async function updateTaskRecord(
   taskId: number,
   input: UpdateTaskInput,

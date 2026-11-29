@@ -15,7 +15,14 @@ import {
 } from "react-native";
 import { colors, radius, spacing, typography } from "../theme/tokens";
 import { DateString, Task } from "../types";
-import { formatDateWithWeekday } from "../utils/date";
+import {
+  addDays,
+  formatDateWithWeekday,
+  generateTwelveWeeks,
+  getActiveWeekNumber,
+  getWeekday,
+} from "../utils/date";
+import { triggerSelectionHaptic } from "../utils/haptics";
 import { formatTime12h, from24Hour, to24Hour } from "../utils/time";
 
 type ScrollViewRef = React.ComponentRef<typeof ScrollView>;
@@ -30,7 +37,7 @@ interface TaskFormModalProps {
   onSave: (
     title: string,
     description: string,
-    scheduledDate: DateString,
+    scheduledDates: DateString[],
     scheduledTime: string | null,
   ) => Promise<void>;
   onClose: () => void;
@@ -121,6 +128,7 @@ export function TaskFormModal({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [scheduledDate, setScheduledDate] = useState<DateString>(todayStr);
+  const [selectedDates, setSelectedDates] = useState<DateString[]>([todayStr]);
   const [scheduledTime, setScheduledTime] = useState<string | null>(null);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [timePickerOpen, setTimePickerOpen] = useState(false);
@@ -136,6 +144,11 @@ export function TaskFormModal({
   const hourWheelRef = useRef<ScrollViewRef | null>(null);
   const minuteWheelRef = useRef<ScrollViewRef | null>(null);
   const periodWheelRef = useRef<ScrollViewRef | null>(null);
+  const lastWheelTickRef = useRef<{ hour: number; minute: number; period: number }>({
+    hour: -1,
+    minute: -1,
+    period: -1,
+  });
 
   const defaultValidDate =
     todayStr < challengeStartDate
@@ -144,12 +157,47 @@ export function TaskFormModal({
         ? challengeEndDate
         : todayStr;
 
+  const activeWeekDays = useMemo(() => {
+    const weeks = generateTwelveWeeks(challengeStartDate);
+    const activeWeekNum = getActiveWeekNumber(challengeStartDate, todayStr);
+    const weekBoundary =
+      activeWeekNum !== null
+        ? weeks[activeWeekNum - 1]
+        : todayStr < challengeStartDate
+          ? weeks[0]
+          : weeks[weeks.length - 1];
+
+    const days: Array<{
+      dateStr: DateString;
+      weekdayLabel: string;
+      dayNumber: string;
+      disabled: boolean;
+    }> = [];
+
+    for (let i = 0; i < 7; i += 1) {
+      const dateStr = addDays(weekBoundary.startDate, i);
+      const disabled =
+        dateStr < challengeStartDate ||
+        dateStr > challengeEndDate ||
+        dateStr < todayStr;
+      days.push({
+        dateStr,
+        weekdayLabel: WEEKDAY_LABELS[getWeekday(dateStr)],
+        dayNumber: dateStr.slice(8, 10),
+        disabled,
+      });
+    }
+    return days;
+  }, [challengeStartDate, challengeEndDate, todayStr]);
+
   const syncWheelsToTime = useCallback(
     (time24: string | null, animated: boolean) => {
       const parts = from24Hour(time24);
       const hIdx = Math.max(0, HOURS_12.indexOf(parts.hour12));
       const mIdx = nearestMinuteIndex(parts.minute);
       const pIdx = parts.period === "PM" ? 1 : 0;
+
+      lastWheelTickRef.current = { hour: hIdx, minute: mIdx, period: pIdx };
 
       hourWheelRef.current?.scrollTo({
         y: hIdx * WHEEL_ITEM_HEIGHT,
@@ -182,6 +230,7 @@ export function TaskFormModal({
       setScheduledTime(null);
     }
     setScheduledDate(initialDate);
+    setSelectedDates([initialDate]);
     const parsed = parseYmd(initialDate);
     if (parsed) {
       setViewYear(parsed.year);
@@ -201,7 +250,7 @@ export function TaskFormModal({
       syncWheelsToTime(scheduledTime ?? "09:00", false);
     }, 25);
     return () => clearTimeout(timer);
-  }, [timePickerOpen]);
+  }, [timePickerOpen, scheduledTime, syncWheelsToTime]);
 
   const tomorrowStr = addDaysSimple(todayStr, 1);
 
@@ -244,22 +293,45 @@ export function TaskFormModal({
     if (!scheduledTime || !existingTasks || existingTasks.length === 0) {
       return [];
     }
+    const targetDates = editingTask ? [scheduledDate] : selectedDates;
     return existingTasks.filter(
       (t) =>
         !t.completed &&
-        t.scheduledDate === scheduledDate &&
+        targetDates.includes(t.scheduledDate) &&
         t.scheduledTime === scheduledTime &&
         (!editingTask || t.id !== editingTask.id),
     );
-  }, [scheduledTime, scheduledDate, existingTasks, editingTask]);
+  }, [scheduledTime, scheduledDate, selectedDates, existingTasks, editingTask]);
 
-  function selectDate(ymd: DateString) {
+  function selectSingleDate(ymd: DateString) {
     setScheduledDate(ymd);
+    setSelectedDates([ymd]);
     const parsed = parseYmd(ymd);
     if (parsed) {
       setViewYear(parsed.year);
       setViewMonth(parsed.month);
     }
+    if (error) {
+      setError(null);
+    }
+  }
+
+  function toggleBatchDate(ymd: DateString) {
+    triggerSelectionHaptic();
+    setSelectedDates((prev) => {
+      const exists = prev.includes(ymd);
+      if (exists) {
+        if (prev.length <= 1) {
+          return prev;
+        }
+        const next = prev.filter((d) => d !== ymd).sort();
+        setScheduledDate(next[0]);
+        return next;
+      }
+      const next = [...prev, ymd].sort();
+      setScheduledDate(next[0]);
+      return next;
+    });
     if (error) {
       setError(null);
     }
@@ -302,6 +374,7 @@ export function TaskFormModal({
   }
 
   function toggleTimePicker() {
+    triggerSelectionHaptic();
     if (!timePickerOpen) {
       if (!scheduledTime) {
         setScheduledTime("09:00");
@@ -312,8 +385,36 @@ export function TaskFormModal({
   }
 
   function applyExactTime(nextTime24: string, animated = true) {
+    triggerSelectionHaptic();
     setScheduledTime(nextTime24);
     syncWheelsToTime(nextTime24, animated);
+  }
+
+  function handleHourWheelScroll(e: NativeSyntheticEvent<NativeScrollEvent>) {
+    const y = e.nativeEvent.contentOffset.y;
+    const idx = Math.max(0, Math.min(HOURS_12.length - 1, Math.round(y / WHEEL_ITEM_HEIGHT)));
+    if (lastWheelTickRef.current.hour !== idx) {
+      lastWheelTickRef.current.hour = idx;
+      triggerSelectionHaptic();
+    }
+  }
+
+  function handleMinuteWheelScroll(e: NativeSyntheticEvent<NativeScrollEvent>) {
+    const y = e.nativeEvent.contentOffset.y;
+    const idx = Math.max(0, Math.min(MINUTES_STEP.length - 1, Math.round(y / WHEEL_ITEM_HEIGHT)));
+    if (lastWheelTickRef.current.minute !== idx) {
+      lastWheelTickRef.current.minute = idx;
+      triggerSelectionHaptic();
+    }
+  }
+
+  function handlePeriodWheelScroll(e: NativeSyntheticEvent<NativeScrollEvent>) {
+    const y = e.nativeEvent.contentOffset.y;
+    const idx = Math.max(0, Math.min(PERIODS.length - 1, Math.round(y / WHEEL_ITEM_HEIGHT)));
+    if (lastWheelTickRef.current.period !== idx) {
+      lastWheelTickRef.current.period = idx;
+      triggerSelectionHaptic();
+    }
   }
 
   function handleHourWheelSettle(e: NativeSyntheticEvent<NativeScrollEvent>) {
@@ -343,20 +444,21 @@ export function TaskFormModal({
       setError("Task title is required.");
       return;
     }
-    if (
-      scheduledDate < challengeStartDate ||
-      scheduledDate > challengeEndDate
-    ) {
-      setError(
-        "Date must be between " + challengeStartDate + " and " + challengeEndDate + ".",
-      );
-      return;
+
+    const datesToSave = editingTask ? [scheduledDate] : selectedDates;
+    for (const d of datesToSave) {
+      if (d < challengeStartDate || d > challengeEndDate) {
+        setError(
+          "Date must be between " + challengeStartDate + " and " + challengeEndDate + ".",
+        );
+        return;
+      }
     }
 
     setSaving(true);
     setError(null);
     try {
-      await onSave(trimmed, description.trim(), scheduledDate, scheduledTime);
+      await onSave(trimmed, description.trim(), datesToSave, scheduledTime);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to save task.");
@@ -364,6 +466,8 @@ export function TaskFormModal({
       setSaving(false);
     }
   }
+
+  const isMultiDay = !editingTask && selectedDates.length > 1;
 
   return (
     <Modal
@@ -392,7 +496,11 @@ export function TaskFormModal({
               style={[styles.savePill, saving && styles.savePillDisabled]}
             >
               <Text style={styles.savePillText}>
-                {saving ? "Saving" : "Save"}
+                {saving
+                  ? "Saving"
+                  : isMultiDay
+                    ? "Save (" + selectedDates.length + ")"
+                    : "Save"}
               </Text>
             </Pressable>
           </View>
@@ -431,24 +539,35 @@ export function TaskFormModal({
               maxLength={300}
             />
 
-            <Text style={styles.label}>SCHEDULED DATE</Text>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.label}>SCHEDULED DATE</Text>
+              {isMultiDay ? (
+                <View style={styles.batchBadge}>
+                  <Text style={styles.batchBadgeText}>
+                    {selectedDates.length} days selected
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
             <View style={styles.quickDateRow}>
               {todayStr >= challengeStartDate &&
               todayStr <= challengeEndDate ? (
                 <Pressable
                   onPress={() => {
-                    selectDate(todayStr);
+                    triggerSelectionHaptic();
+                    selectSingleDate(todayStr);
                     setCalendarOpen(false);
                   }}
                   style={[
                     styles.quickChip,
-                    scheduledDate === todayStr && styles.quickChipActive,
+                    !isMultiDay && scheduledDate === todayStr && styles.quickChipActive,
                   ]}
                 >
                   <Text
                     style={[
                       styles.quickChipText,
-                      scheduledDate === todayStr && styles.quickChipTextActive,
+                      !isMultiDay && scheduledDate === todayStr && styles.quickChipTextActive,
                     ]}
                   >
                     Today
@@ -460,18 +579,19 @@ export function TaskFormModal({
               tomorrowStr <= challengeEndDate ? (
                 <Pressable
                   onPress={() => {
-                    selectDate(tomorrowStr);
+                    triggerSelectionHaptic();
+                    selectSingleDate(tomorrowStr);
                     setCalendarOpen(false);
                   }}
                   style={[
                     styles.quickChip,
-                    scheduledDate === tomorrowStr && styles.quickChipActive,
+                    !isMultiDay && scheduledDate === tomorrowStr && styles.quickChipActive,
                   ]}
                 >
                   <Text
                     style={[
                       styles.quickChipText,
-                      scheduledDate === tomorrowStr &&
+                      !isMultiDay && scheduledDate === tomorrowStr &&
                         styles.quickChipTextActive,
                     ]}
                   >
@@ -480,6 +600,65 @@ export function TaskFormModal({
                 </Pressable>
               ) : null}
             </View>
+
+            {!editingTask ? (
+              <View style={styles.batchWeekCard}>
+                <View style={styles.batchWeekHeader}>
+                  <Text style={styles.batchWeekTitle}>
+                    ACTIVE WEEK MULTI-DAY BATCH
+                  </Text>
+                  {isMultiDay ? (
+                    <Pressable
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        selectSingleDate(selectedDates[0]);
+                      }}
+                      hitSlop={6}
+                    >
+                      <Text style={styles.batchResetText}>Single day</Text>
+                    </Pressable>
+                  ) : (
+                    <Text style={styles.batchHintText}>Tap multiple days</Text>
+                  )}
+                </View>
+                <View style={styles.batchDaysRow}>
+                  {activeWeekDays.map((day) => {
+                    const active = selectedDates.includes(day.dateStr);
+                    const isToday = day.dateStr === todayStr;
+                    return (
+                      <Pressable
+                        key={day.dateStr}
+                        disabled={day.disabled}
+                        onPress={() => toggleBatchDate(day.dateStr)}
+                        style={[
+                          styles.batchDayPill,
+                          active && styles.batchDayPillActive,
+                          isToday && !active && styles.batchDayPillToday,
+                          day.disabled && styles.batchDayPillDisabled,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.batchDayWeekday,
+                            active && styles.batchDayTextActive,
+                          ]}
+                        >
+                          {day.weekdayLabel}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.batchDayNum,
+                            active && styles.batchDayTextActive,
+                          ]}
+                        >
+                          {day.dayNumber}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
 
             <Pressable
               onPress={toggleCalendar}
@@ -495,7 +674,11 @@ export function TaskFormModal({
                   color={colors.primary}
                 />
                 <Text style={styles.dateSelectorText}>
-                  {formatDateWithWeekday(scheduledDate)}
+                  {isMultiDay
+                    ? selectedDates
+                        .map((d) => formatDateWithWeekday(d))
+                        .join(" · ")
+                    : formatDateWithWeekday(scheduledDate)}
                 </Text>
               </View>
               <Ionicons
@@ -561,7 +744,9 @@ export function TaskFormModal({
                     const ymd = cell.ymd;
                     const isDisabled =
                       ymd < challengeStartDate || ymd > challengeEndDate;
-                    const isSelected = ymd === scheduledDate;
+                    const isSelected = editingTask
+                      ? ymd === scheduledDate
+                      : selectedDates.includes(ymd);
                     const isToday = ymd === todayStr;
 
                     return (
@@ -569,7 +754,8 @@ export function TaskFormModal({
                         key={cell.key}
                         disabled={isDisabled}
                         onPress={() => {
-                          selectDate(ymd);
+                          triggerSelectionHaptic();
+                          selectSingleDate(ymd);
                           setCalendarOpen(false);
                         }}
                         style={[
@@ -600,6 +786,7 @@ export function TaskFormModal({
               {scheduledTime ? (
                 <Pressable
                   onPress={() => {
+                    triggerSelectionHaptic();
                     setScheduledTime(null);
                     setTimePickerOpen(false);
                   }}
@@ -657,8 +844,8 @@ export function TaskFormModal({
                 />
                 <Text style={styles.conflictText} numberOfLines={2}>
                   {conflictingTasks.length === 1
-                    ? "Same time as \"" + conflictingTasks[0].title + "\" (" + formattedSelectedTime + ")"
-                    : "Same time as \"" + conflictingTasks[0].title + "\" +" + (conflictingTasks.length - 1) + " more"}
+                    ? 'Same time as "' + conflictingTasks[0].title + '" (' + formattedSelectedTime + ")"
+                    : 'Same time as "' + conflictingTasks[0].title + '" +' + (conflictingTasks.length - 1) + " more"}
                 </Text>
               </View>
             ) : null}
@@ -748,6 +935,8 @@ export function TaskFormModal({
                     showsVerticalScrollIndicator={false}
                     snapToInterval={WHEEL_ITEM_HEIGHT}
                     decelerationRate="fast"
+                    scrollEventThrottle={16}
+                    onScroll={handleHourWheelScroll}
                     onMomentumScrollEnd={handleHourWheelSettle}
                     onScrollEndDrag={(e) => {
                       if (Math.abs(e.nativeEvent.velocity?.y ?? 0) < 0.05) {
@@ -790,6 +979,8 @@ export function TaskFormModal({
                     showsVerticalScrollIndicator={false}
                     snapToInterval={WHEEL_ITEM_HEIGHT}
                     decelerationRate="fast"
+                    scrollEventThrottle={16}
+                    onScroll={handleMinuteWheelScroll}
                     onMomentumScrollEnd={handleMinuteWheelSettle}
                     onScrollEndDrag={(e) => {
                       if (Math.abs(e.nativeEvent.velocity?.y ?? 0) < 0.05) {
@@ -830,6 +1021,8 @@ export function TaskFormModal({
                     showsVerticalScrollIndicator={false}
                     snapToInterval={WHEEL_ITEM_HEIGHT}
                     decelerationRate="fast"
+                    scrollEventThrottle={16}
+                    onScroll={handlePeriodWheelScroll}
                     onMomentumScrollEnd={handlePeriodWheelSettle}
                     onScrollEndDrag={(e) => {
                       if (Math.abs(e.nativeEvent.velocity?.y ?? 0) < 0.05) {
@@ -931,6 +1124,19 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     marginTop: spacing.xs,
   },
+  batchBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radius.full,
+    backgroundColor: colors.primaryMuted,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+  },
+  batchBadgeText: {
+    ...typography.micro,
+    color: colors.primary,
+    fontWeight: "700",
+  },
   anytimeResetPill: {
     flexDirection: "row",
     alignItems: "center",
@@ -983,6 +1189,71 @@ const styles = StyleSheet.create({
   quickChipTextActive: {
     color: colors.primary,
   },
+  batchWeekCard: {
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    borderRadius: radius.md,
+    padding: spacing.sm,
+    gap: 8,
+  },
+  batchWeekHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  batchWeekTitle: {
+    ...typography.micro,
+    color: colors.textMuted,
+  },
+  batchHintText: {
+    ...typography.micro,
+    color: colors.textMuted,
+  },
+  batchResetText: {
+    ...typography.micro,
+    color: colors.primary,
+    fontWeight: "700",
+  },
+  batchDaysRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    gap: 5,
+  },
+  batchDayPill: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+  },
+  batchDayPillActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  batchDayPillToday: {
+    borderColor: colors.primaryBorder,
+  },
+  batchDayPillDisabled: {
+    opacity: 0.3,
+  },
+  batchDayWeekday: {
+    ...typography.micro,
+    color: colors.textSecondary,
+  },
+  batchDayNum: {
+    ...typography.caption,
+    fontWeight: "700",
+    color: colors.textPrimary,
+  },
+  batchDayTextActive: {
+    color: colors.background,
+    fontWeight: "700",
+  },
   dateSelectorButton: {
     flexDirection: "row",
     alignItems: "center",
@@ -998,9 +1269,11 @@ const styles = StyleSheet.create({
     borderColor: colors.primaryBorder,
   },
   dateSelectorLeft: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.sm,
+    paddingRight: spacing.xs,
   },
   selectorRightGroup: {
     flexDirection: "row",
@@ -1014,6 +1287,7 @@ const styles = StyleSheet.create({
   dateSelectorText: {
     ...typography.bodyMedium,
     color: colors.textPrimary,
+    flexShrink: 1,
   },
   activeTimeSelectorText: {
     color: colors.primary,
