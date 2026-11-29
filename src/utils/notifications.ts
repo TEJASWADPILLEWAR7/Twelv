@@ -10,9 +10,20 @@ const TASK_PREFIX = "twelv-task-";
 let cachedNotifications: NotificationsModule | null | undefined;
 let handlerConfigured = false;
 
+function hasNativeNotificationsModule(): boolean {
+  const expoObj = (
+    globalThis as { expo?: { modules?: Record<string, unknown> } }
+  ).expo;
+  return Boolean(expoObj?.modules?.ExpoNotifications);
+}
+
 function getNotifications(): NotificationsModule | null {
   if (cachedNotifications !== undefined) {
     return cachedNotifications;
+  }
+  if (!hasNativeNotificationsModule()) {
+    cachedNotifications = null;
+    return null;
   }
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -158,6 +169,6 @@ export async function syncTaskNotifications(tasks: Task[]): Promise<void> {
       });
     }
   } catch {
-    // Remain completely silent offline or on unsupported environments
+    // Stay silent on older APK binaries or offline environments
   }
 }
