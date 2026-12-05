@@ -66,6 +66,7 @@ import {
 } from "../utils/notifications";
 import { computeWeeklySummaries } from "../utils/scoring";
 import {
+  consumePendingWidgetHabitToggles,
   consumePendingWidgetTaskToggles,
   syncAndroidWidgets,
 } from "../utils/widgetSync";
@@ -137,13 +138,15 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   } | null>(null);
 
   const applyWidgetTogglesToDb = useCallback(async () => {
-    const pendingToggles = await consumePendingWidgetTaskToggles();
-    const entries = Object.entries(pendingToggles);
-    if (entries.length === 0) {
-      return;
-    }
-    for (const [idStr, nextCompleted] of entries) {
+    const [pendingTaskToggles, pendingHabitToggles] = await Promise.all([
+      consumePendingWidgetTaskToggles(),
+      consumePendingWidgetHabitToggles(),
+    ]);
+    for (const [idStr, nextCompleted] of Object.entries(pendingTaskToggles)) {
       await toggleTaskCompletedRecord(Number(idStr), nextCompleted);
+    }
+    for (const item of pendingHabitToggles) {
+      await toggleHabitLogRecord(item.habitId, item.logDate, item.nextCompleted);
     }
   }, []);
 
@@ -490,9 +493,22 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       todayStr,
       activeWeekNumber,
       tasks,
+      habits,
+      schedules,
+      logs,
       weeklySummaries,
     });
-  }, [isReady, challenge, todayStr, activeWeekNumber, tasks, weeklySummaries]);
+  }, [
+    isReady,
+    challenge,
+    todayStr,
+    activeWeekNumber,
+    tasks,
+    habits,
+    schedules,
+    logs,
+    weeklySummaries,
+  ]);
 
   const value = useMemo<AppDataContextValue>(
     () => ({

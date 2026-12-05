@@ -1,11 +1,24 @@
 import { NativeModules, Platform } from "react-native";
-import { Challenge, DateString, Task, WeeklySummary } from "../types";
-import { buildCategoryScore } from "./scoring";
+import {
+  Challenge,
+  DateString,
+  Habit,
+  HabitLog,
+  HabitSchedule,
+  Task,
+  WeeklySummary,
+} from "../types";
+import {
+  buildCategoryScore,
+  computeHabitStats,
+  isHabitScheduledOnDate,
+} from "./scoring";
 import { compareTasksByTimeOnDay, formatTime12h } from "./time";
 
 interface WidgetBridgeInterface {
   updateWidgetData: (payloadJson: string) => void;
   consumePendingTaskToggles?: () => Promise<string>;
+  consumePendingHabitToggles?: () => Promise<string>;
 }
 
 const WidgetBridge: WidgetBridgeInterface | undefined =
@@ -13,7 +26,7 @@ const WidgetBridge: WidgetBridgeInterface | undefined =
 
 function formatWidgetTaskTitle(task: Task): string {
   const timeLabel = formatTime12h(task.scheduledTime);
-  return timeLabel ? `${timeLabel} \u00B7 ${task.title}` : task.title;
+  return timeLabel ? timeLabel + " · " + task.title : task.title;
 }
 
 export async function consumePendingWidgetTaskToggles(): Promise<
@@ -41,30 +54,82 @@ export async function consumePendingWidgetTaskToggles(): Promise<
   }
 }
 
+export async function consumePendingWidgetHabitToggles(): Promise<
+  Array<{ habitId: number; logDate: DateString; nextCompleted: boolean }>
+> {
+  if (Platform.OS !== "android" || !WidgetBridge?.consumePendingHabitToggles) {
+    return [];
+  }
+  try {
+    const rawJson = await WidgetBridge.consumePendingHabitToggles();
+    if (!rawJson) {
+      return [];
+    }
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    const result: Array<{
+      habitId: number;
+      logDate: DateString;
+      nextCompleted: boolean;
+    }> = [];
+    for (const [key, val] of Object.entries(parsed)) {
+      if (typeof val !== "boolean") {
+        continue;
+      }
+      const sepIdx = key.indexOf(":");
+      if (sepIdx <= 0) {
+        continue;
+      }
+      const habitId = Number(key.slice(0, sepIdx));
+      const logDate = key.slice(sepIdx + 1) as DateString;
+      if (Number.isFinite(habitId) && /^\d{4}-\d{2}-\d{2}$/.test(logDate)) {
+        result.push({ habitId, logDate, nextCompleted: val });
+      }
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
 export function syncAndroidWidgets(params: {
   challenge: Challenge | null;
   todayStr: DateString;
   activeWeekNumber: number | null;
   tasks: Task[];
+  habits: Habit[];
+  schedules: HabitSchedule[];
+  logs: HabitLog[];
   weeklySummaries: WeeklySummary[];
 }): void {
   if (Platform.OS !== "android" || !WidgetBridge) {
     return;
   }
 
-  const { challenge, todayStr, activeWeekNumber, tasks, weeklySummaries } =
-    params;
+  const {
+    challenge,
+    todayStr,
+    activeWeekNumber,
+    tasks,
+    habits,
+    schedules,
+    logs,
+    weeklySummaries,
+  } = params;
 
   if (!challenge) {
     WidgetBridge.updateWidgetData(
       JSON.stringify({
         syncedDate: todayStr,
         hasChallenge: false,
-        weekLabel: "Twelv \u00B7 Setup",
+        weekLabel: "Twelv · Setup",
         remainingCount: 0,
         completedTodayCount: 0,
         totalTodayCount: 0,
         todayTasks: [],
+        remainingHabitsCount: 0,
+        completedTodayHabitsCount: 0,
+        totalTodayHabitsCount: 0,
+        todayHabits: [],
         taskPct: 0,
         taskCompleted: 0,
         taskTotal: 0,
@@ -78,6 +143,7 @@ export function syncAndroidWidgets(params: {
     return;
   }
 
+  // 1. Today's Tasks
   const todayAllTasks = tasks.filter((t) => t.scheduledDate === todayStr);
   const remainingToday = todayAllTasks
     .filter((t) => !t.completed)
@@ -86,7 +152,7 @@ export function syncAndroidWidgets(params: {
     .filter((t) => t.completed)
     .sort(compareTasksByTimeOnDay);
 
-  const todayScore = buildCategoryScore(
+  const todayTaskScore = buildCategoryScore(
     completedToday.length,
     todayAllTasks.length,
   );
@@ -111,6 +177,66 @@ export function syncAndroidWidgets(params: {
     })),
   ];
 
+  // 2. Today's Habits
+  const todayLogHabitIds = new Set<number>();
+  for (const log of logs) {
+    if (log.logDate === todayStr) {
+      todayLogHabitIds.add(log.habitId);
+    }
+  }
+
+  const activeTodayHabits = habits.filter(
+    (h) =>
+      (h.endedOn === null || h.endedOn >= todayStr) &&
+      isHabitScheduledOnDate(h, schedules, todayStr),
+  );
+
+  const remainingHabitsToday = activeTodayHabits.filter(
+    (h) => !todayLogHabitIds.has(h.id),
+  );
+  const completedHabitsToday = activeTodayHabits.filter((h) =>
+    todayLogHabitIds.has(h.id),
+  );
+
+  const todayHabitScore = buildCategoryScore(
+    completedHabitsToday.length,
+    activeTodayHabits.length,
+  );
+
+  const formatHabitWidgetTitle = (habit: Habit): string => {
+    const stats = computeHabitStats(
+      habit,
+      schedules,
+      logs,
+      challenge.startDate,
+      challenge.endDate,
+      todayStr,
+    );
+    return stats.currentStreak > 0
+      ? habit.title + " · " + stats.currentStreak + "d"
+      : habit.title;
+  };
+
+  const remainingHabitsSlice = remainingHabitsToday.slice(0, maxRows);
+  const completedHabitsSlice = completedHabitsToday.slice(
+    0,
+    Math.max(0, maxRows - remainingHabitsSlice.length),
+  );
+
+  const widgetHabitItems = [
+    ...remainingHabitsSlice.map((h) => ({
+      id: h.id,
+      title: formatHabitWidgetTitle(h),
+      completed: false,
+    })),
+    ...completedHabitsSlice.map((h) => ({
+      id: h.id,
+      title: formatHabitWidgetTitle(h),
+      completed: true,
+    })),
+  ];
+
+  // 3. Weekly Execution Summary
   let currentSummary: WeeklySummary | null = null;
   if (weeklySummaries.length > 0) {
     if (activeWeekNumber !== null) {
@@ -156,16 +282,20 @@ export function syncAndroidWidgets(params: {
       syncedDate: todayStr,
       hasChallenge: true,
       weekLabel: currentSummary
-        ? `Week ${currentSummary.weekNumber} of 12`
+        ? "Week " + currentSummary.weekNumber + " of 12"
         : "12 Week Cycle",
       remainingCount: remainingToday.length,
-      completedTodayCount: todayScore.completed,
-      totalTodayCount: todayScore.total,
+      completedTodayCount: todayTaskScore.completed,
+      totalTodayCount: todayTaskScore.total,
       todayTasks: widgetTaskItems,
-      taskPct: taskScore.percentage,
+      remainingHabitsCount: remainingHabitsToday.length,
+      completedTodayHabitsCount: todayHabitScore.completed,
+      totalTodayHabitsCount: todayHabitScore.total,
+      todayHabits: widgetHabitItems,
+      taskPct: Math.round(taskScore.percentage),
       taskCompleted: taskScore.completed,
       taskTotal: taskScore.total,
-      habitPct: habitScore.percentage,
+      habitPct: Math.round(habitScore.percentage),
       habitCompleted: habitScore.completed,
       habitTotal: habitScore.total,
       statusTone,

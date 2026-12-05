@@ -4,6 +4,13 @@ import * as Sharing from "expo-sharing";
 import type { SQLiteDatabase } from "expo-sqlite";
 import { getNowIsoLocal, getTodayDateString } from "./date";
 
+export interface TwelvBackupScheduleItem {
+  old_habit_id: number;
+  days_of_week?: string;
+  weekday?: number;
+  effective_from?: string;
+}
+
 export interface TwelvBackupPayload {
   app: "Twelv";
   version: 1;
@@ -31,11 +38,7 @@ export interface TwelvBackupPayload {
     ended_on?: string | null;
     created_at: string;
   }>;
-  schedules: Array<{
-    old_habit_id: number;
-    weekday: number;
-    effective_from?: string;
-  }>;
+  schedules: TwelvBackupScheduleItem[];
   logs: Array<{
     old_habit_id: number;
     log_date: string;
@@ -57,7 +60,7 @@ export async function buildBackupJson(db: SQLiteDatabase): Promise<string> {
     end_date: string;
     created_at: string;
   }>(
-    `SELECT id, name, start_date, end_date, created_at FROM challenges LIMIT 1;`,
+    "SELECT id, name, start_date, end_date, created_at FROM challenges ORDER BY id DESC LIMIT 1;",
   );
 
   if (!challenge) {
@@ -75,36 +78,31 @@ export async function buildBackupJson(db: SQLiteDatabase): Promise<string> {
     return JSON.stringify(emptyPayload, null, 2);
   }
 
-  const tasks = await db.getAllAsync<{
-    title: string;
-    description: string | null;
-    scheduled_date: string;
-    scheduled_time: string | null;
-    completed: number;
-    completed_at: string | null;
-    created_at: string;
-    updated_at: string;
-  }>(
-    `SELECT title, description, scheduled_date, scheduled_time, completed, completed_at, created_at, updated_at
-     FROM tasks WHERE challenge_id = ? ORDER BY id ASC;`,
+  const taskCols = await db.getAllAsync<{ name: string }>(
+    "PRAGMA table_info(tasks);",
+  );
+  const hasScheduledTime = taskCols.some((c) => c.name === "scheduled_time");
+
+  const taskRows = await db.getAllAsync<Record<string, unknown>>(
+    hasScheduledTime
+      ? "SELECT title, description, scheduled_date, scheduled_time, completed, completed_at, created_at, updated_at FROM tasks WHERE challenge_id = ? ORDER BY id ASC;"
+      : "SELECT title, description, scheduled_date, completed, completed_at, created_at, updated_at FROM tasks WHERE challenge_id = ? ORDER BY id ASC;",
     [challenge.id],
   );
 
   const habitRows = await db.getAllAsync<Record<string, unknown>>(
-    `SELECT * FROM habits WHERE challenge_id = ? ORDER BY id ASC;`,
+    "SELECT * FROM habits WHERE challenge_id = ? ORDER BY id ASC;",
     [challenge.id],
   );
 
   const schedCols = await db.getAllAsync<{ name: string }>(
-    `PRAGMA table_info(habit_schedules);`,
+    "PRAGMA table_info(habit_schedules);",
   );
+  const hasDaysOfWeek = schedCols.some((c) => c.name === "days_of_week");
+  const hasWeekday = schedCols.some((c) => c.name === "weekday");
   const hasEffectiveFrom = schedCols.some((c) => c.name === "effective_from");
 
-  const schedules: Array<{
-    old_habit_id: number;
-    weekday: number;
-    effective_from?: string;
-  }> = [];
+  const schedules: TwelvBackupScheduleItem[] = [];
   const logs: Array<{
     old_habit_id: number;
     log_date: string;
@@ -113,37 +111,50 @@ export async function buildBackupJson(db: SQLiteDatabase): Promise<string> {
 
   for (const habit of habitRows) {
     const habitId = Number(habit.id);
-    if (hasEffectiveFrom) {
+
+    if (hasDaysOfWeek) {
       const sRows = await db.getAllAsync<{
-        weekday: number;
-        effective_from: string;
+        days_of_week: string;
+        effective_from?: string;
       }>(
-        `SELECT weekday, effective_from FROM habit_schedules WHERE habit_id = ?;`,
+        hasEffectiveFrom
+          ? "SELECT days_of_week, effective_from FROM habit_schedules WHERE habit_id = ? ORDER BY effective_from ASC;"
+          : "SELECT days_of_week FROM habit_schedules WHERE habit_id = ?;",
         [habitId],
       );
       for (const s of sRows) {
         schedules.push({
           old_habit_id: habitId,
-          weekday: s.weekday,
-          effective_from: s.effective_from,
+          days_of_week: String(s.days_of_week ?? ""),
+          effective_from: s.effective_from ?? challenge.start_date,
         });
       }
-    } else {
-      const sRows = await db.getAllAsync<{ weekday: number }>(
-        `SELECT weekday FROM habit_schedules WHERE habit_id = ?;`,
+    } else if (hasWeekday) {
+      const sRows = await db.getAllAsync<{
+        weekday: number;
+        effective_from?: string;
+      }>(
+        hasEffectiveFrom
+          ? "SELECT weekday, effective_from FROM habit_schedules WHERE habit_id = ?;"
+          : "SELECT weekday FROM habit_schedules WHERE habit_id = ?;",
         [habitId],
       );
       for (const s of sRows) {
-        schedules.push({ old_habit_id: habitId, weekday: s.weekday });
+        schedules.push({
+          old_habit_id: habitId,
+          weekday: Number(s.weekday),
+          effective_from: s.effective_from ?? challenge.start_date,
+        });
       }
     }
 
     const lRows = await db.getAllAsync<{
       log_date: string;
       created_at: string;
-    }>(`SELECT log_date, created_at FROM habit_logs WHERE habit_id = ?;`, [
-      habitId,
-    ]);
+    }>(
+      "SELECT log_date, created_at FROM habit_logs WHERE habit_id = ? ORDER BY log_date ASC;",
+      [habitId],
+    );
     for (const l of lRows) {
       logs.push({
         old_habit_id: habitId,
@@ -153,16 +164,25 @@ export async function buildBackupJson(db: SQLiteDatabase): Promise<string> {
     }
   }
 
-  const quotes = await db.getAllAsync<{
+  let quotes: Array<{
     week_number: number;
     quote_text: string;
     author: string;
     updated_at: string;
-  }>(
-    `SELECT week_number, quote_text, author, updated_at
-     FROM weekly_quotes WHERE challenge_id = ? ORDER BY week_number ASC;`,
-    [challenge.id],
-  );
+  }> = [];
+  try {
+    quotes = await db.getAllAsync<{
+      week_number: number;
+      quote_text: string;
+      author: string;
+      updated_at: string;
+    }>(
+      "SELECT week_number, quote_text, author, updated_at FROM weekly_quotes WHERE challenge_id = ? ORDER BY week_number ASC;",
+      [challenge.id],
+    );
+  } catch {
+    quotes = [];
+  }
 
   const payload: TwelvBackupPayload = {
     app: "Twelv",
@@ -174,15 +194,17 @@ export async function buildBackupJson(db: SQLiteDatabase): Promise<string> {
       end_date: challenge.end_date,
       created_at: challenge.created_at,
     },
-    tasks: tasks.map((t) => ({
-      title: t.title,
-      description: t.description ?? null,
-      scheduled_date: t.scheduled_date,
-      scheduled_time: t.scheduled_time ?? null,
-      completed: t.completed,
-      completed_at: t.completed_at ?? null,
-      created_at: t.created_at,
-      updated_at: t.updated_at,
+    tasks: taskRows.map((t) => ({
+      title: String(t.title ?? ""),
+      description: typeof t.description === "string" ? t.description : null,
+      scheduled_date: String(t.scheduled_date ?? ""),
+      scheduled_time:
+        typeof t.scheduled_time === "string" ? t.scheduled_time : null,
+      completed: Number(t.completed ?? 0) === 1 ? 1 : 0,
+      completed_at:
+        typeof t.completed_at === "string" ? t.completed_at : null,
+      created_at: String(t.created_at ?? ""),
+      updated_at: String(t.updated_at ?? ""),
     })),
     habits: habitRows.map((h) => ({
       old_id: Number(h.id),
@@ -254,14 +276,15 @@ export async function restoreBackupPayload(
   payload: TwelvBackupPayload,
 ): Promise<void> {
   const habitCols = await db.getAllAsync<{ name: string }>(
-    `PRAGMA table_info(habits);`,
+    "PRAGMA table_info(habits);",
   );
   const hasActive = habitCols.some((c) => c.name === "active");
   const hasEndedOn = habitCols.some((c) => c.name === "ended_on");
 
   const schedCols = await db.getAllAsync<{ name: string }>(
-    `PRAGMA table_info(habit_schedules);`,
+    "PRAGMA table_info(habit_schedules);",
   );
+  const hasDaysOfWeek = schedCols.some((c) => c.name === "days_of_week");
   const hasEffectiveFrom = schedCols.some((c) => c.name === "effective_from");
 
   await db.withTransactionAsync(async () => {
@@ -299,7 +322,7 @@ export async function restoreBackupPayload(
         [
           newChallengeId,
           t.title,
-          t.description ?? "",
+          t.description ?? null,
           t.scheduled_date,
           t.scheduled_time ?? null,
           t.completed ? 1 : 0,
@@ -334,23 +357,80 @@ export async function restoreBackupPayload(
       habitIdMap.set(h.old_id, Number(hRes.lastInsertRowId));
     }
 
+    // Normalize both modern (days_of_week) and legacy (weekday) schedule items safely
+    const normalizedSchedules = new Map<
+      string,
+      { mappedHabitId: number; effectiveFrom: string; days: Set<number> }
+    >();
+
     for (const s of payload.schedules ?? []) {
       const mappedHabitId = habitIdMap.get(s.old_habit_id);
-      if (mappedHabitId !== undefined) {
+      if (mappedHabitId === undefined) {
+        continue;
+      }
+      const effectiveFrom = s.effective_from || payload.challenge.start_date;
+      const key = mappedHabitId + ":" + effectiveFrom;
+      let entry = normalizedSchedules.get(key);
+      if (!entry) {
+        entry = {
+          mappedHabitId,
+          effectiveFrom,
+          days: new Set<number>(),
+        };
+        normalizedSchedules.set(key, entry);
+      }
+
+      if (typeof s.days_of_week === "string" && s.days_of_week.length > 0) {
+        for (const part of s.days_of_week.split(",")) {
+          const num = Number(part.trim());
+          if (Number.isInteger(num) && num >= 0 && num <= 6) {
+            entry.days.add(num);
+          }
+        }
+      } else if (
+        typeof s.weekday === "number" &&
+        Number.isInteger(s.weekday) &&
+        s.weekday >= 0 &&
+        s.weekday <= 6
+      ) {
+        entry.days.add(s.weekday);
+      }
+    }
+
+    for (const entry of normalizedSchedules.values()) {
+      const sortedDays = Array.from(entry.days).sort((a, b) => a - b);
+      if (sortedDays.length === 0) {
+        continue;
+      }
+      if (hasDaysOfWeek) {
+        const serializedDays = sortedDays.join(",");
         if (hasEffectiveFrom) {
           await db.runAsync(
-            `INSERT INTO habit_schedules (habit_id, weekday, effective_from) VALUES (?, ?, ?);`,
-            [
-              mappedHabitId,
-              s.weekday,
-              s.effective_from || payload.challenge.start_date,
-            ],
+            `INSERT INTO habit_schedules (habit_id, days_of_week, effective_from)
+             VALUES (?, ?, ?)
+             ON CONFLICT(habit_id, effective_from)
+             DO UPDATE SET days_of_week = excluded.days_of_week;`,
+            [entry.mappedHabitId, serializedDays, entry.effectiveFrom],
           );
         } else {
           await db.runAsync(
-            `INSERT INTO habit_schedules (habit_id, weekday) VALUES (?, ?);`,
-            [mappedHabitId, s.weekday],
+            "INSERT INTO habit_schedules (habit_id, days_of_week) VALUES (?, ?);",
+            [entry.mappedHabitId, serializedDays],
           );
+        }
+      } else {
+        for (const day of sortedDays) {
+          if (hasEffectiveFrom) {
+            await db.runAsync(
+              "INSERT INTO habit_schedules (habit_id, weekday, effective_from) VALUES (?, ?, ?);",
+              [entry.mappedHabitId, day, entry.effectiveFrom],
+            );
+          } else {
+            await db.runAsync(
+              "INSERT INTO habit_schedules (habit_id, weekday) VALUES (?, ?);",
+              [entry.mappedHabitId, day],
+            );
+          }
         }
       }
     }
@@ -359,7 +439,8 @@ export async function restoreBackupPayload(
       const mappedHabitId = habitIdMap.get(l.old_habit_id);
       if (mappedHabitId !== undefined) {
         await db.runAsync(
-          `INSERT INTO habit_logs (habit_id, log_date, created_at) VALUES (?, ?, ?);`,
+          `INSERT OR IGNORE INTO habit_logs (habit_id, log_date, created_at)
+           VALUES (?, ?, ?);`,
           [mappedHabitId, l.log_date, l.created_at || getNowIsoLocal()],
         );
       }
