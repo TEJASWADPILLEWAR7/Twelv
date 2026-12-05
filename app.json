@@ -12,7 +12,7 @@
     "android": {
       "predictiveBackGestureEnabled": false,
       "package": "com.twelv.tracker",
-      "versionCode": 3,
+      "versionCode": 9,
       "adaptiveIcon": {
         "foregroundImage": "./assets/Twelv.png",
         "backgroundColor": "#0B0F17"

@@ -1894,12 +1894,12 @@ const WIDGET_WEEKLY_SCORE_INFO_XML = `<?xml version="1.0" encoding="utf-8"?>
 
 const WIDGET_STRINGS_XML = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="widget_today_tasks_label">Twelv &#183; Today&apos;s Focus</string>
-    <string name="widget_today_habits_label">Twelv &#183; Today&apos;s Habits</string>
-    <string name="widget_weekly_score_label">Twelv &#183; Execution Score</string>
-    <string name="widget_today_tasks_desc">Shows today&apos;s focus progress, completed tasks, and remaining tasks.</string>
-    <string name="widget_today_habits_desc">Shows today&apos;s scheduled habits with one-tap check-ins and streaks.</string>
-    <string name="widget_weekly_score_desc">Shows your current 12-week Task and Habit execution percentages and today&apos;s summary.</string>
+    <string name="widget_today_tasks_label">"Twelv · Today's Focus"</string>
+    <string name="widget_today_habits_label">"Twelv · Today's Habits"</string>
+    <string name="widget_weekly_score_label">"Twelv · Execution Score"</string>
+    <string name="widget_today_tasks_desc">"Shows today's focus progress, completed tasks, and remaining tasks."</string>
+    <string name="widget_today_habits_desc">"Shows today's scheduled habits with one-tap check-ins and streaks."</string>
+    <string name="widget_weekly_score_desc">"Shows your current 12-week Task and Habit execution percentages and today's summary."</string>
 </resources>
 `;
 
