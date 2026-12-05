@@ -286,7 +286,7 @@ class TodayTasksWidgetProvider : AppWidgetProvider() {
         val items = uncompletedItems + completedItems
 
         val dateFormatter = SimpleDateFormat("EEEE, d MMM", Locale.ENGLISH)
-        val headerDate = "TWELV · " + dateFormatter.format(Date()).uppercase(Locale.ENGLISH)
+        val headerDate = "TWELV \u00B7 " + dateFormatter.format(Date()).uppercase(Locale.ENGLISH)
 
         val rowContainers = intArrayOf(
             R.id.widget_task_row_1,
@@ -636,7 +636,7 @@ class TodayHabitsWidgetProvider : AppWidgetProvider() {
         val items = uncompletedItems + completedItems
 
         val dateFormatter = SimpleDateFormat("EEEE, d MMM", Locale.ENGLISH)
-        val headerDate = "TWELV · " + dateFormatter.format(Date()).uppercase(Locale.ENGLISH)
+        val headerDate = "TWELV \u00B7 " + dateFormatter.format(Date()).uppercase(Locale.ENGLISH)
 
         val rowContainers = intArrayOf(
             R.id.widget_habit_row_1,
@@ -916,7 +916,7 @@ class WeeklyScoreWidgetProvider : AppWidgetProvider() {
 
             views.setTextViewText(
                 R.id.widget_score_today_summary,
-                "Today: " + todayTasksDone + "/" + todayTasksTotal + " tasks · " +
+                "Today: " + todayTasksDone + "/" + todayTasksTotal + " tasks \u00B7 " +
                     todayHabitsDone + "/" + todayHabitsTotal + " habits"
             )
 
@@ -1894,9 +1894,9 @@ const WIDGET_WEEKLY_SCORE_INFO_XML = `<?xml version="1.0" encoding="utf-8"?>
 
 const WIDGET_STRINGS_XML = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="widget_today_tasks_label">Twelv &amp;#183; Today&apos;s Focus</string>
-    <string name="widget_today_habits_label">Twelv &amp;#183; Today&apos;s Habits</string>
-    <string name="widget_weekly_score_label">Twelv &amp;#183; Execution Score</string>
+    <string name="widget_today_tasks_label">Twelv &#183; Today&apos;s Focus</string>
+    <string name="widget_today_habits_label">Twelv &#183; Today&apos;s Habits</string>
+    <string name="widget_weekly_score_label">Twelv &#183; Execution Score</string>
     <string name="widget_today_tasks_desc">Shows today&apos;s focus progress, completed tasks, and remaining tasks.</string>
     <string name="widget_today_habits_desc">Shows today&apos;s scheduled habits with one-tap check-ins and streaks.</string>
     <string name="widget_weekly_score_desc">Shows your current 12-week Task and Habit execution percentages and today&apos;s summary.</string>

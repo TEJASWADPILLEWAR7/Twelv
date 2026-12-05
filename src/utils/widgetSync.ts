@@ -26,7 +26,7 @@ const WidgetBridge: WidgetBridgeInterface | undefined =
 
 function formatWidgetTaskTitle(task: Task): string {
   const timeLabel = formatTime12h(task.scheduledTime);
-  return timeLabel ? timeLabel + " · " + task.title : task.title;
+  return timeLabel ? timeLabel + " \u00B7 " + task.title : task.title;
 }
 
 export async function consumePendingWidgetTaskToggles(): Promise<
@@ -121,7 +121,7 @@ export function syncAndroidWidgets(params: {
       JSON.stringify({
         syncedDate: todayStr,
         hasChallenge: false,
-        weekLabel: "Twelv · Setup",
+        weekLabel: "Twelv \u00B7 Setup",
         remainingCount: 0,
         completedTodayCount: 0,
         totalTodayCount: 0,
@@ -213,7 +213,7 @@ export function syncAndroidWidgets(params: {
       todayStr,
     );
     return stats.currentStreak > 0
-      ? habit.title + " · " + stats.currentStreak + "d"
+      ? habit.title + " \u00B7 " + stats.currentStreak + "d"
       : habit.title;
   };
 
